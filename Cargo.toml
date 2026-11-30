@@ -11,3 +11,7 @@ similar = "2"
 # gpui-component and the Lucide icon assets. Pin it exactly so the gpui
 # snapshot never moves underneath us.
 gpui-kit = "=0.11.0"
+
+[features]
+# Off-screen rendering for `--screenshot` (UI iteration without a visible window).
+shots = ["gpui-kit/test-support"]

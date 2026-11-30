@@ -92,6 +92,45 @@ pub fn run(session: Session) -> bool {
     all_resolved.load(Ordering::SeqCst)
 }
 
+/// Renders the app off-screen after replaying `steps` and writes a PNG.
+///
+/// Each step is a space-separated keystroke sequence in gpui syntax (`"j 2"`,
+/// `"cmd-e"`). Uses real Metal rendering but never shows a window, so it needs
+/// no screen-recording permission: handy for iterating on the UI.
+#[cfg(feature = "shots")]
+pub fn screenshot(
+    session: Session,
+    steps: &[String],
+    size_px: (f32, f32),
+    out: &std::path::Path,
+) -> anyhow::Result<()> {
+    let platform = gpui_kit::platform::current_platform(false);
+    let mut cx = gpui_kit::VisualTestAppContext::with_asset_source(
+        platform,
+        Arc::new(gpui_kit::assets::Assets),
+    );
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        bind_keys(cx);
+    });
+    let flag = Arc::new(AtomicBool::new(false));
+    let window = cx.open_offscreen_window(size(px(size_px.0), px(size_px.1)), |window, cx| {
+        let view = cx.new(|cx| AppView::new(session, flag, window, cx));
+        cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
+    })?;
+    cx.run_until_parked();
+    for step in steps {
+        cx.simulate_keystrokes(window.into(), step);
+        cx.run_until_parked();
+    }
+    // Let a frame render after the last step.
+    cx.update_window(window.into(), |_, window, _| window.refresh())?;
+    cx.run_until_parked();
+    let image = cx.capture_screenshot(window.into())?;
+    image.save(out)?;
+    Ok(())
+}
+
 fn exit(all_resolved: &AtomicBool) -> ! {
     std::process::exit(if all_resolved.load(Ordering::SeqCst) {
         0
@@ -702,6 +741,7 @@ impl AppView {
         if dismissed {
             // Collapsed to one quiet line; still identifiable, trivially restored.
             return h_flex()
+                .flex_none()
                 .px_2()
                 .py_1()
                 .gap_2()
@@ -719,8 +759,10 @@ impl AppView {
                 .child(
                     div()
                         .flex_1()
+                        .min_w_0()
                         .overflow_hidden()
                         .whitespace_nowrap()
+                        .text_ellipsis()
                         .child(side.label.summary.clone()),
                 )
                 .when_some(position, |d, p| {
@@ -767,6 +809,7 @@ impl AppView {
             }));
 
         v_flex()
+            .flex_none()
             .border_1()
             .rounded_md()
             .border_color(if position.is_some() { color } else { t.border })
@@ -795,7 +838,10 @@ impl AppView {
                     .child(
                         div()
                             .flex_1()
+                            .min_w_0()
                             .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
                             .child(side.label.summary.clone()),
                     )
                     .when_some(position, |d, p| {
@@ -929,38 +975,43 @@ impl AppView {
             .enumerate()
             .filter(|(_, b)| seen.insert((b.label.commit_id.clone(), b.text.clone())))
             .collect();
-        v_flex().gap_2().children(bases.into_iter().map(|(i, b)| {
-            v_flex()
-                .border_1()
-                .border_dashed()
-                .rounded_md()
-                .border_color(t.border)
-                .child(
-                    h_flex()
-                        .px_2()
-                        .py_1()
-                        .gap_2()
-                        .text_color(t.muted_foreground)
-                        .child("Base")
-                        .child(div().flex_1().child(b.label.display()))
-                        .child(
-                            Button::new(("base", i))
-                                .xsmall()
-                                .label("Take base")
-                                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                    this.set_resolution(Resolution::Base(i), window, cx)
-                                })),
-                        ),
-                )
-                .child(
-                    v_flex()
-                        .p_2()
-                        .font_family(mono.clone())
-                        .text_sm()
-                        .text_color(t.muted_foreground)
-                        .children(mono_lines(&b.text).into_iter().map(line_row)),
-                )
-        }))
+        v_flex()
+            .flex_none()
+            .gap_2()
+            .children(bases.into_iter().map(|(i, b)| {
+                v_flex()
+                    .border_1()
+                    .border_dashed()
+                    .rounded_md()
+                    .border_color(t.border)
+                    .child(
+                        h_flex()
+                            .px_2()
+                            .py_1()
+                            .gap_2()
+                            .text_color(t.muted_foreground)
+                            .child("Base")
+                            .child(div().flex_1().child(b.label.display()))
+                            .child(
+                                Button::new(("base", i))
+                                    .xsmall()
+                                    .label("Take base")
+                                    .on_click(cx.listener(
+                                        move |this, _: &ClickEvent, window, cx| {
+                                            this.set_resolution(Resolution::Base(i), window, cx)
+                                        },
+                                    )),
+                            ),
+                    )
+                    .child(
+                        v_flex()
+                            .p_2()
+                            .font_family(mono.clone())
+                            .text_sm()
+                            .text_color(t.muted_foreground)
+                            .children(mono_lines(&b.text).into_iter().map(line_row)),
+                    )
+            }))
     }
 
     fn render_hunk_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -975,6 +1026,7 @@ impl AppView {
         let dismissed_group = (!gone.is_empty()).then(|| {
             let rows: Vec<_> = gone.iter().map(|&k| self.render_side_card(k, cx)).collect();
             v_flex()
+                .flex_none()
                 .gap_1()
                 .child(
                     h_flex()
@@ -1020,7 +1072,8 @@ impl AppView {
             .map(|e| e.state.clone());
         let t = cx.theme();
         let unresolved = f.conflict.hunk_count() - f.resolved_count();
-        let gutter_w = px(8. * (rendered.lines.len().max(1).ilog10() as f32 + 2.));
+        let digits = rendered.lines.len().max(1).ilog10() as f32 + 1.;
+        let gutter_w = px(9. * digits + 16.);
 
         let rows = rendered.lines.iter().enumerate().map(|(i, line)| {
             let (tint, bar) = match line.origin {
@@ -1054,6 +1107,7 @@ impl AppView {
                         .flex_none()
                         .pr_2()
                         .text_right()
+                        .whitespace_nowrap()
                         .text_color(t.muted_foreground)
                         .child((i + 1).to_string()),
                 )
