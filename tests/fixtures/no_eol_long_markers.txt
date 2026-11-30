@@ -1,0 +1,18 @@
+x
+<<<<<<<<<<< conflict 1 of 1
++++++++++++ tqmwrkyy c268a2fd "side one" (no terminating newline)
+<<<<<<< one
+y-one
+----------- sxnzqmuk 876f5d26 "base" (no terminating newline)
+<<<<<<< hi
+y
++++++++++++ zmmunyrp 3c59ff63 "side two" (no terminating newline)
+<<<<<<< two
+y-two
+----------- sxnzqmuk 876f5d26 "base" (no terminating newline)
+<<<<<<< hi
+y
++++++++++++ wplkkyqn c9f21398 "side three" (no terminating newline)
+<<<<<<< three
+y-three
+>>>>>>>>>>> conflict 1 of 1 ends

@@ -1,0 +1,27 @@
+a
+<<<<<<< conflict 1 of 2
++++++++ qpnrztuu 2d1bfe66 "side three"
+three
+------- ytrrtszr 015d18a6 "base"
+b
++++++++ vopvpxqu 96a62c79 "side two"
+two
+------- ytrrtszr 015d18a6 "base"
+b
++++++++ qnmswxor 4a7cfe24 "side one"
+one
+>>>>>>> conflict 1 of 2 ends
+c
+d
+<<<<<<< conflict 2 of 2
++++++++ qpnrztuu 2d1bfe66 "side three"
+e-three
+------- ytrrtszr 015d18a6 "base"
+e
++++++++ vopvpxqu 96a62c79 "side two"
+e-two
+------- ytrrtszr 015d18a6 "base"
+e
++++++++ qnmswxor 4a7cfe24 "side one"
+e-one
+>>>>>>> conflict 2 of 2 ends

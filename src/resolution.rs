@@ -1,0 +1,218 @@
+//! Per-hunk resolution choices and rendering of the final file.
+
+use std::collections::HashSet;
+
+use crate::conflict::{ConflictFile, Hunk, Segment};
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum Resolution {
+    #[default]
+    Unresolved,
+    /// Concatenate these sides, in this order.
+    Sides(Vec<usize>),
+    /// Take one of the base terms.
+    Base(usize),
+    /// Hand-written text.
+    Custom(String),
+}
+
+impl Resolution {
+    pub fn is_resolved(&self) -> bool {
+        !matches!(self, Resolution::Unresolved)
+    }
+
+    /// Text this resolution produces for `hunk`, or `None` if unresolved.
+    pub fn text(&self, hunk: &Hunk) -> Option<String> {
+        match self {
+            Resolution::Unresolved => None,
+            Resolution::Sides(ids) => Some(join(ids.iter().map(|&i| hunk.sides[i].text.as_str()))),
+            Resolution::Base(i) => Some(hunk.bases[*i].text.clone()),
+            Resolution::Custom(t) => Some(t.clone()),
+        }
+    }
+}
+
+/// Concatenates pieces, inserting a newline between them where a piece
+/// lacks one (a side may end the file without a trailing newline).
+fn join<'a>(pieces: impl Iterator<Item = &'a str>) -> String {
+    let mut out = String::new();
+    for p in pieces {
+        if !out.is_empty() && !out.ends_with('\n') && !p.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(p);
+    }
+    out
+}
+
+/// Where a piece of rendered output came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    /// Unconflicted text.
+    Context,
+    /// Unconflicted text that was changed by hand.
+    Edited,
+    Side {
+        hunk: usize,
+        side: usize,
+    },
+    Base {
+        hunk: usize,
+    },
+    Custom {
+        hunk: usize,
+    },
+    /// Conflict markers kept because the hunk is unresolved.
+    Unresolved {
+        hunk: usize,
+    },
+}
+
+impl Origin {
+    pub fn hunk(&self) -> Option<usize> {
+        match *self {
+            Origin::Context | Origin::Edited => None,
+            Origin::Side { hunk, .. }
+            | Origin::Base { hunk }
+            | Origin::Custom { hunk }
+            | Origin::Unresolved { hunk } => Some(hunk),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Line {
+    pub text: String,
+    pub origin: Origin,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rendered {
+    pub text: String,
+    pub lines: Vec<Line>,
+}
+
+/// `edited_context` holds indices of `Segment::Text`s changed by hand.
+pub fn render(
+    file: &ConflictFile,
+    resolutions: &[Resolution],
+    edited_context: &HashSet<usize>,
+) -> Rendered {
+    let mut chunks: Vec<(String, Origin)> = Vec::new();
+    for (i, seg) in file.segments.iter().enumerate() {
+        match seg {
+            Segment::Text(t) => {
+                let origin = if edited_context.contains(&i) {
+                    Origin::Edited
+                } else {
+                    Origin::Context
+                };
+                chunks.push((t.clone(), origin))
+            }
+            Segment::Conflict(h) => {
+                let hunk = h.index;
+                match &resolutions[hunk] {
+                    Resolution::Unresolved => {
+                        chunks.push((h.raw.clone(), Origin::Unresolved { hunk }))
+                    }
+                    Resolution::Sides(ids) => {
+                        for &side in ids {
+                            chunks.push((h.sides[side].text.clone(), Origin::Side { hunk, side }));
+                        }
+                    }
+                    Resolution::Base(i) => {
+                        chunks.push((h.bases[*i].text.clone(), Origin::Base { hunk }))
+                    }
+                    Resolution::Custom(t) => chunks.push((t.clone(), Origin::Custom { hunk })),
+                }
+            }
+        }
+    }
+
+    let mut text = String::new();
+    let mut lines = Vec::new();
+    for (chunk, origin) in chunks {
+        if chunk.is_empty() {
+            continue;
+        }
+        if !text.is_empty() && !text.ends_with('\n') {
+            // A previous piece ended without a newline but more follows.
+            text.push('\n');
+        }
+        text.push_str(&chunk);
+        for l in chunk.split_inclusive('\n') {
+            lines.push(Line {
+                text: l.strip_suffix('\n').unwrap_or(l).to_string(),
+                origin,
+            });
+        }
+    }
+    Rendered { text, lines }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::conflict::parse;
+
+    const THREE_SIDED: &str = include_str!("../tests/fixtures/three_sided.txt");
+    const NO_EOL: &str = include_str!("../tests/fixtures/no_eol_long_markers.txt");
+
+    #[test]
+    fn all_unresolved_round_trips() {
+        for input in [THREE_SIDED, NO_EOL] {
+            let f = parse(input).unwrap();
+            let r = render(
+                &f,
+                &vec![Resolution::Unresolved; f.hunk_count()],
+                &HashSet::new(),
+            );
+            assert_eq!(r.text, input);
+            assert_eq!(parse(&r.text).unwrap(), f);
+        }
+    }
+
+    #[test]
+    fn take_and_combine_sides() {
+        let f = parse(THREE_SIDED).unwrap();
+        let r = render(
+            &f,
+            &[Resolution::Sides(vec![2, 1]), Resolution::Sides(vec![0])],
+            &HashSet::new(),
+        );
+        assert_eq!(r.text, "a\none\ntwo\nc\nd\ne-three\n");
+        assert_eq!(r.lines[1].origin, Origin::Side { hunk: 0, side: 2 });
+        assert_eq!(r.lines[2].origin, Origin::Side { hunk: 0, side: 1 });
+        assert_eq!(r.lines[3].origin, Origin::Context);
+    }
+
+    #[test]
+    fn base_and_custom() {
+        let f = parse(THREE_SIDED).unwrap();
+        let r = render(
+            &f,
+            &[Resolution::Base(0), Resolution::Custom("merged\n".into())],
+            &HashSet::new(),
+        );
+        assert_eq!(r.text, "a\nb\nc\nd\nmerged\n");
+    }
+
+    #[test]
+    fn combining_sides_without_trailing_newline() {
+        let f = parse(NO_EOL).unwrap();
+        let r = render(&f, &[Resolution::Sides(vec![0, 1])], &HashSet::new());
+        assert_eq!(r.text, "x\n<<<<<<< one\ny-one\n<<<<<<< two\ny-two");
+    }
+
+    #[test]
+    fn partially_resolved_keeps_markers_parseable() {
+        let f = parse(THREE_SIDED).unwrap();
+        let r = render(
+            &f,
+            &[Resolution::Sides(vec![0]), Resolution::Unresolved],
+            &HashSet::new(),
+        );
+        let again = parse(&r.text).unwrap();
+        assert_eq!(again.hunk_count(), 1);
+    }
+}

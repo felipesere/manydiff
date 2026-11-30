@@ -4,3 +4,10 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+similar = "2"
+# gpui-kit re-exports gpui (pinned to an exact zed snapshot), gpui-base,
+# gpui-component and the Lucide icon assets. Pin it exactly so the gpui
+# snapshot never moves underneath us.
+gpui-kit = "=0.11.0"

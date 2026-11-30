@@ -1,0 +1,11 @@
+<<<<<<< conflict 1 of 1
++++++++ tqmwrkyy c268a2fd "side one"
+keep one
+------- sxnzqmuk 876f5d26 "base"
+keep
++++++++ zmmunyrp 3c59ff63 "side two"
+------- sxnzqmuk 876f5d26 "base"
+keep
++++++++ wplkkyqn c9f21398 "side three"
+keep three
+>>>>>>> conflict 1 of 1 ends
