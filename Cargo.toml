@@ -12,6 +12,3 @@ similar = "2"
 # snapshot never moves underneath us.
 gpui-kit = "=0.11.0"
 
-[features]
-# Off-screen rendering for `--screenshot` (UI iteration without a visible window).
-shots = ["gpui-kit/test-support"]

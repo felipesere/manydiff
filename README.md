@@ -38,18 +38,3 @@ Keys (also in the Conflict menu, and Help → Keyboard Shortcuts): `j`/`k` or �
 `J`/`K` or ⇧⌘]/⇧⌘[ file, `1`–`9` or ⌘1–⌘9 take side, `e` or ⌘E edit result (⌘E again to finish), `u` or ⌘⌫ reset, `b` or ⌘B show/hide the file list,
 `⌘S` save, `⌘Q` quit.
 
-Try it on a throwaway repo with 4-sided conflicts:
-
-```sh
-scripts/make-demo-repo.sh /tmp/demo && cd /tmp/demo && cargo run --manifest-path ~/path/to/manydiff/Cargo.toml
-```
-
-## Working on the UI
-
-- `scripts/dev.sh`: rebuilds and relaunches the app on a fresh demo repo
-  (`manydiff --demo`) every time you save a source file. Uses `watchexec`.
-- `scripts/shot.sh out.png [keys…]`: renders the demo off-screen to a PNG after
-  replaying keystrokes, e.g. `scripts/shot.sh /tmp/a.png "1 j" "2" "cmd-e"`.
-  It doesn't show a window or need screen-recording permission, so coding
-  agents can see what they change. Built with `--features shots`, which
-  turns on gpui's off-screen renderer.

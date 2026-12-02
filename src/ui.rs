@@ -92,45 +92,6 @@ pub fn run(session: Session) -> bool {
     all_resolved.load(Ordering::SeqCst)
 }
 
-/// Renders the app off-screen after replaying `steps` and writes a PNG.
-///
-/// Each step is a space-separated keystroke sequence in gpui syntax (`"j 2"`,
-/// `"cmd-e"`). Uses real Metal rendering but never shows a window, so it needs
-/// no screen-recording permission: handy for iterating on the UI.
-#[cfg(feature = "shots")]
-pub fn screenshot(
-    session: Session,
-    steps: &[String],
-    size_px: (f32, f32),
-    out: &std::path::Path,
-) -> anyhow::Result<()> {
-    let platform = gpui_kit::platform::current_platform(false);
-    let mut cx = gpui_kit::VisualTestAppContext::with_asset_source(
-        platform,
-        Arc::new(gpui_kit::assets::Assets),
-    );
-    cx.update(|cx| {
-        gpui_kit::init(cx);
-        bind_keys(cx);
-    });
-    let flag = Arc::new(AtomicBool::new(false));
-    let window = cx.open_offscreen_window(size(px(size_px.0), px(size_px.1)), |window, cx| {
-        let view = cx.new(|cx| AppView::new(session, flag, window, cx));
-        cx.new(|cx| gpui_kit::base::Root::new(view, window, cx))
-    })?;
-    cx.run_until_parked();
-    for step in steps {
-        cx.simulate_keystrokes(window.into(), step);
-        cx.run_until_parked();
-    }
-    // Let a frame render after the last step.
-    cx.update_window(window.into(), |_, window, _| window.refresh())?;
-    cx.run_until_parked();
-    let image = cx.capture_screenshot(window.into())?;
-    image.save(out)?;
-    Ok(())
-}
-
 fn exit(all_resolved: &AtomicBool) -> ! {
     std::process::exit(if all_resolved.load(Ordering::SeqCst) {
         0
