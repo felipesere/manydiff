@@ -10,7 +10,7 @@ use gpui_kit::component::notification::Notification;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, IconName, Sizable as _, WindowExt as _, h_flex,
+    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, WindowExt as _, h_flex,
     h_resizable, resizable_panel, v_flex,
 };
 use gpui_kit::prelude::*;
@@ -578,6 +578,9 @@ impl AppView {
     }
 
     fn render_file_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let groups: Vec<_> = (0..self.session.files.len())
+            .map(|ix| self.render_file_group(ix, cx).into_any_element())
+            .collect();
         let t = cx.theme();
         v_flex()
             .size_full()
@@ -595,45 +598,180 @@ impl AppView {
                     .id("files")
                     .flex_1()
                     .overflow_y_scrollbar()
-                    .children(self.session.files.iter().enumerate().map(|(ix, f)| {
-                        let selected = ix == self.file;
-                        let done = f.resolved_count() == f.conflict.hunk_count();
-                        v_flex()
-                            .id(("file", ix))
-                            .px_3()
-                            .py_1p5()
-                            .gap_0p5()
-                            .cursor_pointer()
-                            .when(selected, |d| d.bg(t.list_active))
-                            .hover(|d| d.bg(t.list_hover))
-                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                this.select(ix, 0, window, cx)
-                            }))
+                    .children(groups),
+            )
+    }
+
+    /// A file row; the current file also lists its conflicts underneath.
+    fn render_file_group(&self, ix: usize, cx: &mut Context<Self>) -> impl IntoElement {
+        let f = &self.session.files[ix];
+        let selected = ix == self.file;
+        let done = f.resolved_count() == f.conflict.hunk_count();
+        let conflicts = if selected {
+            Some(self.render_conflict_rows(cx).into_any_element())
+        } else {
+            None
+        };
+        let t = cx.theme();
+        v_flex()
+            .flex_none()
+            .child(
+                v_flex()
+                    .id(("file", ix))
+                    .px_3()
+                    .py_1p5()
+                    .gap_0p5()
+                    .cursor_pointer()
+                    .when(selected, |d| d.bg(t.list_hover))
+                    .hover(|d| d.bg(t.list_hover))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.select(ix, 0, window, cx)
+                    }))
+                    .child(
+                        h_flex()
+                            .gap_2()
                             .child(
-                                h_flex()
-                                    .gap_2()
-                                    .child(div().flex_1().overflow_hidden().child(f.path.clone()))
-                                    .when(f.saved_resolved, |d| {
-                                        d.child(Tag::success().small().child("saved"))
-                                    })
-                                    .child(
-                                        if done { Tag::success() } else { Tag::warning() }
-                                            .small()
-                                            .child(format!(
-                                                "{}/{}",
-                                                f.resolved_count(),
-                                                f.conflict.hunk_count()
-                                            )),
-                                    ),
+                                Icon::new(if selected {
+                                    IconName::ChevronDown
+                                } else {
+                                    IconName::ChevronRight
+                                })
+                                .xsmall()
+                                .text_color(t.muted_foreground),
                             )
                             .child(
                                 div()
-                                    .text_xs()
-                                    .text_color(t.muted_foreground)
-                                    .child(f.description.clone()),
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .when(selected, |d| {
+                                        d.font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                    })
+                                    .child(f.path.clone()),
                             )
-                    })),
+                            .when(f.saved_resolved, |d| {
+                                d.child(Tag::success().small().child("saved"))
+                            })
+                            .child(
+                                if done { Tag::success() } else { Tag::warning() }
+                                    .small()
+                                    .child(format!(
+                                        "{}/{}",
+                                        f.resolved_count(),
+                                        f.conflict.hunk_count()
+                                    )),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .pl_5()
+                            .text_xs()
+                            .text_color(t.muted_foreground)
+                            .child(f.description.clone()),
+                    ),
             )
+            .children(conflicts)
+    }
+
+    /// One row per conflict of the current file: status, lines, a hint.
+    fn render_conflict_rows(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let f = &self.session.files[self.file];
+        let rendered = f.render();
+        let mut rows = Vec::new();
+        for hunk in f.conflict.hunks() {
+            let h = hunk.index;
+            let lines: Vec<usize> = rendered
+                .lines
+                .iter()
+                .enumerate()
+                .filter(|(_, l)| l.origin.hunk() == Some(h))
+                .map(|(i, _)| i + 1)
+                .collect();
+            let range = match (lines.first(), lines.last()) {
+                (Some(a), Some(b)) if a == b => format!("L{a}"),
+                (Some(a), Some(b)) => format!("L{a}–{b}"),
+                _ => "empty".to_string(),
+            };
+            // Recognisable hint: first non-blank line of the base (or a side).
+            let hint = hunk
+                .bases
+                .iter()
+                .chain(hunk.sides.iter())
+                .flat_map(|term| term.text.lines())
+                .map(str::trim)
+                .find(|l| !l.is_empty())
+                .unwrap_or("")
+                .to_string();
+            let current = h == self.hunk;
+            let status = self.render_conflict_status(&f.resolutions[h], cx);
+            let t = cx.theme();
+            rows.push(
+                v_flex()
+                    .id(("conflict", h))
+                    .flex_none()
+                    .pl(px(30.))
+                    .pr_3()
+                    .py_1()
+                    .gap_0p5()
+                    .cursor_pointer()
+                    .border_l_2()
+                    .border_color(if current { t.primary } else { t.transparent })
+                    .when(current, |d| d.bg(t.list_active))
+                    .hover(|d| d.bg(t.list_hover))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        let file = this.file;
+                        this.select(file, h, window, cx)
+                    }))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .text_sm()
+                            .child(format!("Conflict {}", h + 1))
+                            .child(div().text_xs().text_color(t.muted_foreground).child(range))
+                            .child(div().flex_1())
+                            .child(status),
+                    )
+                    .when(!hint.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .font_family(t.mono_font_family.clone())
+                                .text_xs()
+                                .text_color(t.muted_foreground)
+                                .child(hint),
+                        )
+                    }),
+            );
+        }
+        v_flex().flex_none().pb_1().children(rows)
+    }
+
+    fn render_conflict_status(&self, r: &Resolution, cx: &App) -> gpui_kit::AnyElement {
+        let t = cx.theme();
+        match r {
+            Resolution::Unresolved => Tag::danger().small().child("open").into_any_element(),
+            Resolution::Sides(ids) => h_flex()
+                .gap_1()
+                .children(ids.iter().map(|&k| {
+                    h_flex()
+                        .gap_0p5()
+                        .text_xs()
+                        .child(div().size(px(8.)).rounded_full().bg(side_color(k, cx)))
+                        .child((k + 1).to_string())
+                }))
+                .into_any_element(),
+            Resolution::Base(_) => div()
+                .text_xs()
+                .text_color(t.muted_foreground)
+                .child("base")
+                .into_any_element(),
+            Resolution::Custom(_) => Tag::info().small().child("edited").into_any_element(),
+        }
     }
 
     fn render_hunk_header(&self, cx: &mut Context<Self>) -> impl IntoElement {

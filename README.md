@@ -11,7 +11,9 @@ manydiff                       # every conflicted file
 manydiff a.txt src/b.rs        # just these (paths relative to cwd)
 ```
 
-- Left: conflicted files with resolved/total counts.
+- Left: conflicted files with resolved/total counts. The current file expands
+  to list its conflicts: status (open, the picked sides' colours, edited),
+  line range in the result, and a one-line hint. Click a conflict to jump to it.
 - Middle: the current conflict, one card per side, each with a diff against
   its base, change id, summary, and expandable full commit message.
   - **Take**: use only this side. **Append/Remove**: build the result from
