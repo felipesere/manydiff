@@ -23,7 +23,7 @@ use gpui_kit::{
 use crate::conflict::Hunk;
 use crate::github::{GitHub, PrInfo};
 use crate::model::Session;
-use crate::resolution::{Origin, Resolution};
+use crate::resolution::{Origin, Piece, Resolution, line_count};
 
 actions!(
     manydiff,
@@ -173,6 +173,9 @@ pub struct AppView {
     /// Purely visual; never affects the result.
     dismissed: HashSet<(usize, usize, usize)>,
     show_file_list: bool,
+    /// Last line clicked in a side card, for shift-click ranges:
+    /// (file, hunk, side, line).
+    line_anchor: Option<(usize, usize, usize, usize)>,
 }
 
 impl AppView {
@@ -197,6 +200,7 @@ impl AppView {
             pr_lookup_active: false,
             dismissed: HashSet::new(),
             show_file_list: true,
+            line_anchor: None,
         };
         view.spawn_pr_lookups(cx);
         view
@@ -334,26 +338,48 @@ impl AppView {
 
     fn take(&mut self, side: usize, window: &mut Window, cx: &mut Context<Self>) {
         if side < self.current_hunk().sides.len() {
-            self.set_resolution(Resolution::Sides(vec![side]), window, cx);
+            self.set_resolution(Resolution::sides(&[side]), window, cx);
         }
     }
 
     /// Adds `side` to the end of the combined result, or removes it if present.
     fn toggle_side(&mut self, side: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let mut ids = match self.resolution() {
-            Resolution::Sides(ids) => ids.clone(),
+        let mut pieces = match self.resolution() {
+            Resolution::Sides(p) => p.clone(),
             _ => Vec::new(),
         };
-        if let Some(pos) = ids.iter().position(|&i| i == side) {
-            ids.remove(pos);
+        if pieces.iter().any(|p| p.side == side) {
+            pieces.retain(|p| p.side != side);
         } else {
-            ids.push(side);
+            pieces.push(Piece::whole(side));
         }
-        let r = if ids.is_empty() {
+        let r = if pieces.is_empty() {
             Resolution::Unresolved
         } else {
-            Resolution::Sides(ids)
+            Resolution::Sides(pieces)
         };
+        self.set_resolution(r, window, cx);
+    }
+
+    /// Picks or unpicks line `line` of `side`. With shift, the whole range
+    /// from the previously clicked line of the same side.
+    fn click_line(
+        &mut self,
+        side: usize,
+        line: usize,
+        shift: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let here = (self.file, self.hunk, side);
+        let range = match self.line_anchor {
+            Some((f, h, s, a)) if shift && (f, h, s) == here => a.min(line)..a.max(line) + 1,
+            _ => line..line + 1,
+        };
+        self.line_anchor = Some((here.0, here.1, here.2, line));
+        let r = self
+            .resolution()
+            .toggle_lines(self.current_hunk(), side, range);
         self.set_resolution(r, window, cx);
     }
 
@@ -716,14 +742,15 @@ impl AppView {
         let t = cx.theme();
         match r {
             Resolution::Unresolved => Tag::danger().small().child("open").into_any_element(),
-            Resolution::Sides(ids) => h_flex()
+            Resolution::Sides(pieces) => h_flex()
                 .gap_1()
-                .children(ids.iter().map(|&k| {
+                .flex_wrap()
+                .children(pieces.iter().map(|p| {
                     h_flex()
                         .gap_0p5()
                         .text_xs()
-                        .child(div().size(px(8.)).rounded_full().bg(side_color(k, cx)))
-                        .child((k + 1).to_string())
+                        .child(div().size(px(8.)).rounded_full().bg(side_color(p.side, cx)))
+                        .child(p.label())
                 }))
                 .into_any_element(),
             Resolution::Base(_) => div()
@@ -774,11 +801,12 @@ impl AppView {
             )
             .child(match resolution {
                 Resolution::Unresolved => Tag::danger().small().child("unresolved"),
-                Resolution::Sides(ids) => Tag::success().small().child(format!(
+                Resolution::Sides(pieces) => Tag::success().small().child(format!(
                     "using side{} {}",
-                    if ids.len() > 1 { "s" } else { "" },
-                    ids.iter()
-                        .map(|i| (i + 1).to_string())
+                    if pieces.len() > 1 { "s" } else { "" },
+                    pieces
+                        .iter()
+                        .map(Piece::label)
                         .collect::<Vec<_>>()
                         .join(" + ")
                 )),
@@ -822,10 +850,17 @@ impl AppView {
         let side = &hunk.sides[k];
         let base = &hunk.bases[k.saturating_sub(1).min(hunk.bases.len().saturating_sub(1))];
         let color = side_color(k, cx);
-        let position = match self.resolution() {
-            Resolution::Sides(ids) => ids.iter().position(|&i| i == k),
-            _ => None,
+        let pieces: &[Piece] = match self.resolution() {
+            Resolution::Sides(p) => p,
+            _ => &[],
         };
+        let n_lines = line_count(&side.text);
+        // Position of this side in the result when used whole.
+        let position = pieces.iter().position(|p| p.side == k && p.is_whole());
+        let mine: Vec<_> = pieces.iter().filter(|p| p.side == k).collect();
+        let picked = |l: usize| mine.iter().any(|p| p.range(n_lines).contains(&l));
+        let picked_count = (0..n_lines).filter(|&l| picked(l)).count();
+        let used = !mine.is_empty();
         let commit = side.label.commit_id.clone();
         let expanded = commit.as_ref().is_some_and(|c| self.expanded.contains(c));
         let message = match (&commit, expanded) {
@@ -892,10 +927,11 @@ impl AppView {
                         .child("(empty: this side deletes these lines)"),
                 )
             })
-            .children(diff.iter_all_changes().map(|change| {
+            .children(diff.iter_all_changes().enumerate().map(|(row, change)| {
                 let text = change.value().strip_suffix('\n').unwrap_or(change.value());
                 let text = text.replace('\t', "    ");
-                match change.tag() {
+                let tag = change.tag();
+                let content = match tag {
                     similar::ChangeTag::Equal => line_row(format!("  {text}")),
                     similar::ChangeTag::Insert => {
                         line_row(format!("+ {text}")).bg(t.success.opacity(0.15))
@@ -904,15 +940,44 @@ impl AppView {
                         .bg(t.danger.opacity(0.12))
                         .text_color(t.muted_foreground)
                         .line_through(),
-                }
+                };
+                // Deleted lines are the base's, not this side's: not pickable.
+                let line = change
+                    .new_index()
+                    .filter(|_| tag != similar::ChangeTag::Delete);
+                let is_picked = line.is_some_and(&picked);
+                h_flex()
+                    .id(("side-line", k * 100_000 + row))
+                    .child(
+                        div()
+                            .w(px(3.))
+                            .min_h(px(18.))
+                            .h_full()
+                            .flex_none()
+                            .mr_1()
+                            .when(is_picked, |d| d.bg(color)),
+                    )
+                    .child(
+                        content
+                            .flex_1()
+                            .when(is_picked, |d| d.bg(color.opacity(0.22))),
+                    )
+                    .when_some(line, |d, l| {
+                        d.cursor_pointer()
+                            .hover(|d| d.bg(color.opacity(0.08)))
+                            .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
+                                this.click_line(k, l, e.modifiers().shift, window, cx)
+                            }))
+                    })
+                    .into_any_element()
             }));
 
         v_flex()
             .flex_none()
             .border_1()
             .rounded_md()
-            .border_color(if position.is_some() { color } else { t.border })
-            .when(position.is_some(), |d| d.border_2())
+            .border_color(if used { color } else { t.border })
+            .when(used, |d| d.border_2())
             .child(
                 h_flex()
                     .px_2()
@@ -945,6 +1010,12 @@ impl AppView {
                     )
                     .when_some(position, |d, p| {
                         d.child(Tag::info().small().child(format!("#{} in result", p + 1)))
+                    })
+                    .when(position.is_none() && used, |d| {
+                        d.child(Tag::info().small().child(format!(
+                            "{picked_count} of {n_lines} line{} picked",
+                            if n_lines == 1 { "" } else { "s" }
+                        )))
                     })
                     .children(pr_link)
                     .when_some(commit.clone(), |d, c| {
@@ -980,11 +1051,7 @@ impl AppView {
                     .child(
                         Button::new(("toggle", k))
                             .xsmall()
-                            .label(if position.is_some() {
-                                "Remove"
-                            } else {
-                                "Append"
-                            })
+                            .label(if used { "Remove" } else { "Append" })
                             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                                 this.toggle_side(k, window, cx)
                             })),

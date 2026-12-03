@@ -156,16 +156,13 @@ mod tests {
 
     #[test]
     fn segment_texts_concatenate_to_render() {
-        let f = file(vec![Resolution::Sides(vec![0]), Resolution::Unresolved]);
+        let f = file(vec![Resolution::sides(&[0]), Resolution::Unresolved]);
         assert_eq!(segment_texts(&f).concat(), f.render().text);
     }
 
     #[test]
     fn no_op_changes_nothing() {
-        let mut f = file(vec![
-            Resolution::Sides(vec![0, 1]),
-            Resolution::Sides(vec![2]),
-        ]);
+        let mut f = file(vec![Resolution::sides(&[0, 1]), Resolution::sides(&[2])]);
         let text = f.render().text;
         assert!(!apply_result_edit(&mut f, &text));
     }
@@ -173,24 +170,21 @@ mod tests {
     #[test]
     fn tweak_on_top_of_staged_hunk() {
         // a / three,two / c / d / e-one
-        let mut f = file(vec![
-            Resolution::Sides(vec![0, 1]),
-            Resolution::Sides(vec![2]),
-        ]);
+        let mut f = file(vec![Resolution::sides(&[0, 1]), Resolution::sides(&[2])]);
         let edited = f.render().text.replace("two\n", "two (tweaked)\n");
         assert!(apply_result_edit(&mut f, &edited));
         assert_eq!(
             f.resolutions[0],
             Resolution::Custom("three\ntwo (tweaked)\n".into())
         );
-        assert_eq!(f.resolutions[1], Resolution::Sides(vec![2]));
+        assert_eq!(f.resolutions[1], Resolution::sides(&[2]));
         assert!(f.edited_context.is_empty());
         assert_eq!(f.render().text, edited);
     }
 
     #[test]
     fn editing_first_line_of_hunk_stays_in_hunk() {
-        let mut f = file(vec![Resolution::Sides(vec![0]), Resolution::Sides(vec![0])]);
+        let mut f = file(vec![Resolution::sides(&[0]), Resolution::sides(&[0])]);
         let edited = f.render().text.replace("three\n", "THREE\n");
         apply_result_edit(&mut f, &edited);
         assert_eq!(f.resolutions[0], Resolution::Custom("THREE\n".into()));
@@ -199,20 +193,20 @@ mod tests {
 
     #[test]
     fn context_edit_is_kept_and_marked() {
-        let mut f = file(vec![Resolution::Sides(vec![0]), Resolution::Sides(vec![0])]);
+        let mut f = file(vec![Resolution::sides(&[0]), Resolution::sides(&[0])]);
         let edited = f.render().text.replace("c\n", "c changed\n");
         apply_result_edit(&mut f, &edited);
-        assert_eq!(f.resolutions[0], Resolution::Sides(vec![0]));
+        assert_eq!(f.resolutions[0], Resolution::sides(&[0]));
         assert_eq!(f.edited_context.len(), 1);
         assert_eq!(f.render().text, edited);
         // A later choice for another hunk keeps the context edit.
-        f.resolutions[1] = Resolution::Sides(vec![1]);
+        f.resolutions[1] = Resolution::sides(&[1]);
         assert!(f.render().text.contains("c changed\n"));
     }
 
     #[test]
     fn line_appended_after_hunk_joins_the_hunk() {
-        let mut f = file(vec![Resolution::Sides(vec![0]), Resolution::Sides(vec![0])]);
+        let mut f = file(vec![Resolution::sides(&[0]), Resolution::sides(&[0])]);
         let edited = f.render().text.replace("three\nc\n", "three\nextra\nc\n");
         apply_result_edit(&mut f, &edited);
         assert_eq!(
@@ -225,7 +219,7 @@ mod tests {
     fn text_typed_where_an_empty_resolution_was() {
         let mut f = file(vec![
             Resolution::Custom(String::new()),
-            Resolution::Sides(vec![0]),
+            Resolution::sides(&[0]),
         ]);
         let edited = f.render().text.replace("a\nc\n", "a\nnew\nc\n");
         apply_result_edit(&mut f, &edited);
@@ -234,7 +228,7 @@ mod tests {
 
     #[test]
     fn resolving_markers_by_hand() {
-        let mut f = file(vec![Resolution::Unresolved, Resolution::Sides(vec![0])]);
+        let mut f = file(vec![Resolution::Unresolved, Resolution::sides(&[0])]);
         let rendered = f.render().text;
         let h = f.conflict.hunks().next().unwrap().raw.clone();
         let edited = rendered.replace(&h, "merged\n");
