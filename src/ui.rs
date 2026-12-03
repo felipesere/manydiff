@@ -492,8 +492,10 @@ fn mono_lines(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// One line of code. Long lines soft-wrap (mid-token if they must) instead
+/// of spilling out of their pane, so the parent must bound the width.
 fn line_row(text: impl Into<SharedString>) -> gpui_kit::Div {
-    div().min_h(px(18.)).whitespace_nowrap().child(text.into())
+    div().min_h(px(18.)).min_w_0().child(text.into())
 }
 
 impl AppView {
@@ -931,36 +933,39 @@ impl AppView {
                 let text = change.value().strip_suffix('\n').unwrap_or(change.value());
                 let text = text.replace('\t', "    ");
                 let tag = change.tag();
-                let content = match tag {
-                    similar::ChangeTag::Equal => line_row(format!("  {text}")),
-                    similar::ChangeTag::Insert => {
-                        line_row(format!("+ {text}")).bg(t.success.opacity(0.15))
-                    }
-                    similar::ChangeTag::Delete => line_row(format!("- {text}"))
-                        .bg(t.danger.opacity(0.12))
-                        .text_color(t.muted_foreground)
-                        .line_through(),
+                let (marker, bg) = match tag {
+                    similar::ChangeTag::Equal => (" ", None),
+                    similar::ChangeTag::Insert => ("+", Some(t.success.opacity(0.15))),
+                    similar::ChangeTag::Delete => ("-", Some(t.danger.opacity(0.12))),
                 };
+                let deleted = tag == similar::ChangeTag::Delete;
                 // Deleted lines are the base's, not this side's: not pickable.
                 let line = change
                     .new_index()
                     .filter(|_| tag != similar::ChangeTag::Delete);
-                let is_picked = line.is_some_and(&picked);
+                let is_picked = line.is_some_and(picked);
                 h_flex()
                     .id(("side-line", k * 100_000 + row))
+                    .items_stretch()
                     .child(
                         div()
                             .w(px(3.))
                             .min_h(px(18.))
-                            .h_full()
                             .flex_none()
                             .mr_1()
                             .when(is_picked, |d| d.bg(color)),
                     )
                     .child(
-                        content
+                        h_flex()
                             .flex_1()
-                            .when(is_picked, |d| d.bg(color.opacity(0.22))),
+                            .min_w_0()
+                            .items_start()
+                            .when_some(bg, |d, c| d.bg(c))
+                            .when(is_picked, |d| d.bg(color.opacity(0.22)))
+                            .when(deleted, |d| d.text_color(t.muted_foreground))
+                            // Marker in its own column so wrapped lines stay indented.
+                            .child(div().w(px(16.)).flex_none().child(marker))
+                            .child(line_row(text).flex_1().when(deleted, |d| d.line_through())),
                     )
                     .when_some(line, |d, l| {
                         d.cursor_pointer()
@@ -1257,6 +1262,7 @@ impl AppView {
             let current = hunk == Some(self.hunk);
             h_flex()
                 .id(("line", i))
+                .items_stretch()
                 .min_h(px(18.))
                 .when_some(tint, |d, c| d.bg(c))
                 .when_some(hunk, |d, h| {
@@ -1280,12 +1286,11 @@ impl AppView {
                 .child(
                     div()
                         .w(px(if current { 4. } else { 3. }))
-                        .h_full()
                         .min_h(px(18.))
                         .flex_none()
                         .when_some(bar, |d, c| d.bg(if current { c } else { c.opacity(0.6) })),
                 )
-                .child(line_row(line.text.replace('\t', "    ")).pl_2())
+                .child(line_row(line.text.replace('\t', "    ")).flex_1().pl_2())
         });
 
         v_flex()
@@ -1325,7 +1330,6 @@ impl AppView {
                     .id("preview")
                     .flex_1()
                     .overflow_y_scroll()
-                    .overflow_x_scroll()
                     .track_scroll(&self.preview_scroll)
                     .font_family(t.mono_font_family.clone())
                     .text_sm()
