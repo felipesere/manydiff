@@ -4,6 +4,7 @@ mod github;
 mod jj;
 mod menus;
 mod model;
+mod picks;
 mod resolution;
 mod ui;
 

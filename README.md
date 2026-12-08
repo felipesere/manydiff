@@ -18,11 +18,15 @@ manydiff a.txt src/b.rs        # just these (paths relative to cwd)
   its base, change id, summary, and expandable full commit message.
   - **Take**: use only this side. **Append/Remove**: build the result from
     several sides in the order you pick them.
-  - **Pick lines**: click a line in a side's diff to add just that line to the
-    result (shift-click for a range); click a picked line to drop it. Picks
-    go at the end of the result in click order, so you can interleave lines
-    from different sides, and each keeps its side's colour in the result.
-    Clicking a line of a side you took whole drops only that line.
+  - **Pick lines**: click a `+` line in a side's diff to apply just that
+    change (shift-click for a range); click it again to undo. Picked lines go
+    where they belong: a line that replaces a base line takes its place, a new
+    line goes after the lines it follows, and everything not picked stays as
+    the base. A `-` line that nothing replaces can be picked to apply that
+    deletion. Each picked line keeps its side's colour in the result. If two
+    sides change the same line, both are kept, in the order you picked them.
+    After **Take**, clicking lines adjusts that side's changes or adds
+    others. Line picking needs all sides to share one base, which is the usual case.
   - **Edit result**: opens the whole result file in an editor, with the cursor on
     the current conflict. Stage sides first, then tweak on top. Edited lines
     are attributed to the conflict (or unconflicted text) they belong to, so
