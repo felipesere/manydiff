@@ -1,6 +1,7 @@
 //! The gpui window: file list | conflict sides | live result preview.
 
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -10,14 +11,14 @@ use gpui_kit::component::notification::Notification;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, WindowExt as _, h_flex,
-    h_resizable, resizable_panel, v_flex,
+    ActiveTheme as _, Disableable as _, Icon, IconName, Selectable as _, Sizable as _,
+    WindowExt as _, h_flex, h_resizable, resizable_panel, v_flex,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, Bounds, ClickEvent, Context, Entity, FocusHandle, Hsla, KeyBinding, ScrollHandle,
-    SharedString, Subscription, TitlebarOptions, Window, WindowBounds, WindowOptions, actions, div,
-    px, size,
+    App, Bounds, ClickEvent, Context, Entity, FocusHandle, HighlightStyle, Hsla, KeyBinding,
+    ScrollHandle, SharedString, StyledText, Subscription, TitlebarOptions, Window, WindowBounds,
+    WindowOptions, actions, div, px, size,
 };
 
 use crate::conflict::Hunk;
@@ -174,6 +175,8 @@ pub struct AppView {
     /// Purely visual; never affects the result.
     dismissed: HashSet<(usize, usize, usize)>,
     show_file_list: bool,
+    /// Whether the result shows what changed within edited lines.
+    show_line_changes: bool,
     /// Last diff row clicked in a side card, for shift-click ranges:
     /// (file, hunk, side, row).
     line_anchor: Option<(usize, usize, usize, usize)>,
@@ -201,6 +204,7 @@ impl AppView {
             pr_lookup_active: false,
             dismissed: HashSet::new(),
             show_file_list: true,
+            show_line_changes: false,
             line_anchor: None,
         };
         view.spawn_pr_lookups(cx);
@@ -537,6 +541,18 @@ fn mono_lines(text: &str) -> Vec<String> {
 /// of spilling out of their pane, so the parent must bound the width.
 fn line_row(text: impl Into<SharedString>) -> gpui_kit::Div {
     div().min_h(px(18.)).min_w_0().child(text.into())
+}
+
+/// A line of code with `ranges` (byte offsets) highlighted in `color`.
+fn highlighted_row(text: String, ranges: Vec<Range<usize>>, color: Hsla) -> gpui_kit::Div {
+    let style = HighlightStyle {
+        background_color: Some(color),
+        ..Default::default()
+    };
+    div()
+        .min_h(px(18.))
+        .min_w_0()
+        .child(StyledText::new(text).with_highlights(ranges.into_iter().map(|r| (r, style))))
 }
 
 impl AppView {
@@ -900,7 +916,6 @@ impl AppView {
     fn render_side_card(&self, k: usize, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
         let hunk = self.current_hunk();
         let side = &hunk.sides[k];
-        let base = &hunk.bases[k.saturating_sub(1).min(hunk.bases.len().saturating_sub(1))];
         let color = side_color(k, cx);
         let resolution = self.resolution();
         // Position of this side in the result when used whole.
@@ -910,7 +925,7 @@ impl AppView {
         };
         // Lines can be picked when all sides share one base to place them in.
         let pick_base = picks::common_base(hunk);
-        let diff = SideDiff::new(pick_base.unwrap_or(&base.text), &side.text);
+        let diff = SideDiff::new(picks::side_base(hunk, k), &side.text);
         let picked: HashSet<Pick> = resolution
             .picks(hunk)
             .unwrap_or_default()
@@ -1313,7 +1328,8 @@ impl AppView {
         let digits = rendered.lines.len().max(1).ilog10() as f32 + 1.;
         let gutter_w = px(9. * digits + 16.);
 
-        let rows = rendered.lines.iter().enumerate().map(|(i, line)| {
+        let show_changes = self.show_line_changes;
+        let rows = rendered.lines.iter().enumerate().flat_map(|(i, line)| {
             let (tint, bar) = match line.origin {
                 Origin::Context => (None, None),
                 Origin::Edited => (Some(t.info.opacity(0.12)), Some(t.info)),
@@ -1327,7 +1343,48 @@ impl AppView {
             };
             let hunk = line.origin.hunk();
             let current = hunk == Some(self.hunk);
-            h_flex()
+            let bar_el = || {
+                div()
+                    .w(px(if current { 4. } else { 3. }))
+                    .min_h(px(18.))
+                    .flex_none()
+                    .when_some(bar, |d, c| d.bg(if current { c } else { c.opacity(0.6) }))
+            };
+            let text = line.text.replace('\t', "    ");
+            // For an edit of a base line: the old line, and what changed.
+            let edit = line
+                .replaces
+                .as_ref()
+                .filter(|_| show_changes)
+                .map(|b| b.replace('\t', "    "))
+                .filter(|old| *old != text)
+                .map(|old| {
+                    let (removed, inserted) = crate::inline::changed_ranges(&old, &text);
+                    (old, removed, inserted)
+                });
+            let was_row = edit.as_ref().map(|(old, removed, _)| {
+                h_flex()
+                    .id(("was", i))
+                    .items_stretch()
+                    .min_h(px(18.))
+                    .bg(t.danger.opacity(0.06))
+                    .text_color(t.muted_foreground)
+                    .child(div().w(gutter_w).flex_none().pr_2().text_right().child("−"))
+                    .child(bar_el())
+                    .child(
+                        highlighted_row(old.clone(), removed.clone(), t.danger.opacity(0.3))
+                            .flex_1()
+                            .pl_2(),
+                    )
+                    .into_any_element()
+            });
+            let text_el = match edit {
+                Some((_, _, inserted)) => {
+                    highlighted_row(text, inserted, t.success.opacity(0.35)).into_any_element()
+                }
+                None => line_row(text).into_any_element(),
+            };
+            let row = h_flex()
                 .id(("line", i))
                 .items_stretch()
                 .min_h(px(18.))
@@ -1350,14 +1407,10 @@ impl AppView {
                         .text_color(t.muted_foreground)
                         .child((i + 1).to_string()),
                 )
-                .child(
-                    div()
-                        .w(px(if current { 4. } else { 3. }))
-                        .min_h(px(18.))
-                        .flex_none()
-                        .when_some(bar, |d, c| d.bg(if current { c } else { c.opacity(0.6) })),
-                )
-                .child(line_row(line.text.replace('\t', "    ")).flex_1().pl_2())
+                .child(bar_el())
+                .child(div().flex_1().min_w_0().pl_2().child(text_el))
+                .into_any_element();
+            was_row.into_iter().chain([row])
         });
 
         v_flex()
@@ -1379,6 +1432,23 @@ impl AppView {
                         d.child(Tag::info().small().child("editing"))
                     })
                     .child(div().flex_1())
+                    .when(editing.is_none(), |d| {
+                        d.child(
+                            Button::new("toggle-line-changes")
+                                .ghost()
+                                .xsmall()
+                                .label("Show edits")
+                                .selected(self.show_line_changes)
+                                .toggled(self.show_line_changes)
+                                .tooltip(
+                                    "Highlight what changed within lines that edit a base line",
+                                )
+                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    this.show_line_changes = !this.show_line_changes;
+                                    cx.notify();
+                                })),
+                        )
+                    })
                     .child(if unresolved == 0 {
                         Tag::success().small().child("no conflicts left")
                     } else {

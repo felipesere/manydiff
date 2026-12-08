@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use crate::conflict::{ConflictFile, Hunk, Segment};
-use crate::picks::{self, Change, Pick};
+use crate::picks::{self, Change, Pick, SideDiff};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum Resolution {
@@ -31,7 +31,7 @@ impl Resolution {
             Resolution::Unresolved => None,
             Resolution::Sides(ids) => Some(join(ids.iter().map(|&i| hunk.sides[i].text.as_str()))),
             Resolution::Picks(p) => Some(join(
-                picks::picked_lines(hunk, p).into_iter().map(|(l, _)| l),
+                picks::picked_lines(hunk, p).into_iter().map(|l| l.text),
             )),
             Resolution::Base(i) => Some(hunk.bases[*i].text.clone()),
             Resolution::Custom(t) => Some(t.clone()),
@@ -132,6 +132,9 @@ impl Origin {
 pub struct Line {
     pub text: String,
     pub origin: Origin,
+    /// The base line (without newline) this line replaces, when it's an
+    /// edit of one rather than an added or untouched line.
+    pub replaces: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -146,7 +149,9 @@ pub fn render(
     resolutions: &[Resolution],
     edited_context: &HashSet<usize>,
 ) -> Rendered {
-    let mut chunks: Vec<(String, Origin)> = Vec::new();
+    // Text, where it came from, and per line the base line it replaces
+    // (empty if none do).
+    let mut chunks: Vec<(String, Origin, Vec<Option<&str>>)> = Vec::new();
     for (i, seg) in file.segments.iter().enumerate() {
         match seg {
             Segment::Text(t) => {
@@ -155,32 +160,45 @@ pub fn render(
                 } else {
                     Origin::Context
                 };
-                chunks.push((t.clone(), origin))
+                chunks.push((t.clone(), origin, Vec::new()))
             }
             Segment::Conflict(h) => {
                 let hunk = h.index;
                 match &resolutions[hunk] {
                     Resolution::Unresolved => {
-                        chunks.push((h.raw.clone(), Origin::Unresolved { hunk }))
+                        chunks.push((h.raw.clone(), Origin::Unresolved { hunk }, Vec::new()))
                     }
                     Resolution::Sides(ids) => {
                         for &side in ids {
-                            chunks.push((h.sides[side].text.clone(), Origin::Side { hunk, side }));
+                            let text = &h.sides[side].text;
+                            let diff = SideDiff::new(picks::side_base(h, side), text);
+                            // Lines the side didn't change read as base, as
+                            // they do when picking lines.
+                            for (s, line) in text.split_inclusive('\n').enumerate() {
+                                let origin = if diff.is_changed(s) {
+                                    Origin::Side { hunk, side }
+                                } else {
+                                    Origin::Base { hunk }
+                                };
+                                chunks.push((line.to_string(), origin, vec![diff.replaced(s)]));
+                            }
                         }
                     }
                     Resolution::Picks(p) => {
-                        for (line, side) in picks::picked_lines(h, p) {
-                            let origin = match side {
+                        for line in picks::picked_lines(h, p) {
+                            let origin = match line.side {
                                 Some(side) => Origin::Side { hunk, side },
                                 None => Origin::Base { hunk },
                             };
-                            chunks.push((line.to_string(), origin));
+                            chunks.push((line.text.to_string(), origin, vec![line.replaces]));
                         }
                     }
                     Resolution::Base(i) => {
-                        chunks.push((h.bases[*i].text.clone(), Origin::Base { hunk }))
+                        chunks.push((h.bases[*i].text.clone(), Origin::Base { hunk }, Vec::new()))
                     }
-                    Resolution::Custom(t) => chunks.push((t.clone(), Origin::Custom { hunk })),
+                    Resolution::Custom(t) => {
+                        chunks.push((t.clone(), Origin::Custom { hunk }, Vec::new()))
+                    }
                 }
             }
         }
@@ -188,7 +206,7 @@ pub fn render(
 
     let mut text = String::new();
     let mut lines = Vec::new();
-    for (chunk, origin) in chunks {
+    for (chunk, origin, replaces) in chunks {
         if chunk.is_empty() {
             continue;
         }
@@ -197,10 +215,15 @@ pub fn render(
             text.push('\n');
         }
         text.push_str(&chunk);
-        for l in chunk.split_inclusive('\n') {
+        for (k, l) in chunk.split_inclusive('\n').enumerate() {
             lines.push(Line {
                 text: l.strip_suffix('\n').unwrap_or(l).to_string(),
                 origin,
+                replaces: replaces
+                    .get(k)
+                    .copied()
+                    .flatten()
+                    .map(|b| b.strip_suffix('\n').unwrap_or(b).to_string()),
             });
         }
     }
@@ -241,6 +264,49 @@ mod tests {
         assert_eq!(r.lines[1].origin, Origin::Side { hunk: 0, side: 2 });
         assert_eq!(r.lines[2].origin, Origin::Side { hunk: 0, side: 1 });
         assert_eq!(r.lines[3].origin, Origin::Context);
+    }
+
+    #[test]
+    fn unchanged_lines_of_a_taken_side_read_as_base() {
+        let f = parse(include_str!("../tests/fixtures/deps.txt")).unwrap();
+        let h = f.hunks().next().unwrap();
+        // German bumps tokio and adds regex; anyhow, clap, serde are the base's.
+        let german = 2;
+        let r = render(&f, &[Resolution::Sides(vec![german])], &HashSet::new());
+        let origins: Vec<_> = r
+            .lines
+            .iter()
+            .filter(|l| l.origin.hunk() == Some(h.index))
+            .map(|l| (l.text.split(' ').next().unwrap().to_string(), l.origin))
+            .collect();
+        let side = Origin::Side {
+            hunk: 0,
+            side: german,
+        };
+        let base = Origin::Base { hunk: 0 };
+        assert_eq!(
+            origins,
+            [
+                ("anyhow".into(), base),
+                ("clap".into(), base),
+                ("serde".into(), base),
+                ("tokio".into(), side),
+                ("regex".into(), side),
+            ]
+        );
+    }
+
+    #[test]
+    fn edited_lines_know_the_base_line_they_replace() {
+        let f = parse(THREE_SIDED).unwrap();
+        let r = render(
+            &f,
+            &[Resolution::Sides(vec![0]), Resolution::Sides(vec![2])],
+            &HashSet::new(),
+        );
+        let replaced: Vec<_> = r.lines.iter().map(|l| l.replaces.as_deref()).collect();
+        assert_eq!(r.text, "a\nthree\nc\nd\ne-one\n");
+        assert_eq!(replaced, [None, Some("b"), None, None, Some("e")]);
     }
 
     #[test]

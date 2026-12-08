@@ -62,6 +62,7 @@ struct Anchor {
 /// A side diffed against the base, with an anchor for every added line.
 pub struct SideDiff<'a> {
     pub rows: Vec<Row<'a>>,
+    base_lines: Vec<&'a str>,
     side_lines: Vec<&'a str>,
     anchors: HashMap<usize, Anchor>,
 }
@@ -154,9 +155,23 @@ impl<'a> SideDiff<'a> {
         flush(&mut pending, &mut rows);
         SideDiff {
             rows,
+            base_lines,
             side_lines,
             anchors,
         }
+    }
+
+    /// Whether side line `s` is a change (added or edited) rather than a
+    /// line the base already has.
+    pub fn is_changed(&self, s: usize) -> bool {
+        self.anchors.contains_key(&s)
+    }
+
+    /// The base line that side line `s` replaces, if it's an edit of one
+    /// rather than a new line.
+    pub fn replaced(&self, s: usize) -> Option<&'a str> {
+        let b = self.anchors.get(&s)?.replaces?;
+        Some(self.base_lines[b])
     }
 
     /// Every pickable change: picking them all reproduces the side.
@@ -175,6 +190,25 @@ pub fn common_base(hunk: &Hunk) -> Option<&str> {
         .then_some(first.as_str())
 }
 
+/// The base side `k` is shown against: the common base if there is one,
+/// else the base next to it in jj's conflict order.
+pub fn side_base(hunk: &Hunk, k: usize) -> &str {
+    common_base(hunk).unwrap_or_else(|| {
+        let i = k.saturating_sub(1).min(hunk.bases.len().saturating_sub(1));
+        hunk.bases.get(i).map_or("", |b| b.text.as_str())
+    })
+}
+
+/// One line produced by a set of picks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PickedLine<'a> {
+    pub text: &'a str,
+    /// The side it came from (`None` for base lines).
+    pub side: Option<usize>,
+    /// The base line it replaces, if it's an edit of one.
+    pub replaces: Option<&'a str>,
+}
+
 /// Each side of `hunk` diffed against the common base.
 pub fn side_diffs(hunk: &Hunk) -> Option<Vec<SideDiff<'_>>> {
     let base = common_base(hunk)?;
@@ -186,9 +220,8 @@ pub fn side_diffs(hunk: &Hunk) -> Option<Vec<SideDiff<'_>>> {
     )
 }
 
-/// The lines `picks` produce, each with the side it came from (`None` for
-/// base lines).
-pub fn picked_lines<'a>(hunk: &'a Hunk, picks: &[Pick]) -> Vec<(&'a str, Option<usize>)> {
+/// The lines `picks` produce.
+pub fn picked_lines<'a>(hunk: &'a Hunk, picks: &[Pick]) -> Vec<PickedLine<'a>> {
     let Some(diffs) = side_diffs(hunk) else {
         return Vec::new();
     };
@@ -219,20 +252,29 @@ pub fn picked_lines<'a>(hunk: &'a Hunk, picks: &[Pick]) -> Vec<(&'a str, Option<
     }
     inserts.sort_by_key(|&(gap, side, line, _)| (gap, first[&(gap, side)], line));
 
+    let from_side = |side: usize, line: usize| PickedLine {
+        text: diffs[side].side_lines[line],
+        side: Some(side),
+        replaces: diffs[side].replaced(line),
+    };
     let mut out = Vec::new();
     let mut ins = inserts.iter().peekable();
     for g in 0..=base.len() {
         while let Some(&&(_, side, line, _)) = ins.peek().filter(|x| x.0 == g) {
-            out.push((diffs[side].side_lines[line], Some(side)));
+            out.push(from_side(side, line));
             ins.next();
         }
         if g < base.len() && !dropped.contains(&g) {
-            out.push((base[g], None));
+            out.push(PickedLine {
+                text: base[g],
+                side: None,
+                replaces: None,
+            });
         }
     }
     // Anchors past the end of the base (shouldn't happen) still show up.
     for &(_, side, line, _) in ins {
-        out.push((diffs[side].side_lines[line], Some(side)));
+        out.push(from_side(side, line));
     }
     out
 }
@@ -301,12 +343,12 @@ mod tests {
             panic!("{r:?}")
         };
         let lines = picked_lines(&h, p);
-        let text: String = lines.iter().map(|(l, _)| *l).collect();
+        let text: String = lines.iter().map(|l| l.text).collect();
         assert_eq!(
             text,
             "anyhow = \"1.0.80\"\nclap = \"4.4\"\nserde = \"1.0.190\"\ntokio = \"1.35\"\nregex = \"1.10\"\n"
         );
-        let sides: Vec<_> = lines.iter().map(|(_, s)| *s).collect();
+        let sides: Vec<_> = lines.iter().map(|l| l.side).collect();
         assert_eq!(
             sides,
             [
@@ -329,7 +371,7 @@ mod tests {
             "anyhow = \"1.0.70\"\nclap = \"4.4\"\nserde = \"1.0.160\"\ntokio = \"1.28\"\n"
         );
         let Resolution::Picks(p) = &r else { panic!() };
-        assert_eq!(picked_lines(&h, p)[0].1, None);
+        assert_eq!(picked_lines(&h, p)[0].side, None);
     }
 
     #[test]

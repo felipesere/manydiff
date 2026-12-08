@@ -125,4 +125,3 @@ impl Session {
         self.files.iter().all(|f| f.saved_resolved)
     }
 }
-

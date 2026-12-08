@@ -1,6 +1,7 @@
 mod conflict;
 mod edit;
 mod github;
+mod inline;
 mod jj;
 mod menus;
 mod model;
@@ -77,4 +78,3 @@ fn run() -> Result<ExitCode> {
         ExitCode::from(1)
     })
 }
-

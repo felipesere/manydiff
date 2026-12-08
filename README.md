@@ -37,7 +37,12 @@ manydiff a.txt src/b.rs        # just these (paths relative to cwd)
   - **Dismiss**: set a side aside while you work out the merge. It collapses to
     one line at the bottom, doesn't change the result, and **Restore** brings it back.
 - Right: the full resulting file, live, tinted by where each line came from.
-  Unresolved conflicts stay red. Click a line to jump to its conflict.
+  Only lines a side actually changed get its colour; lines it shares with
+  the base are shown as base. Unresolved conflicts stay red. Click a line to
+  jump to its conflict.
+  **Show edits** marks what changed inside lines that edit a base line: the
+  old line appears above in red, and the changed words are highlighted in
+  both lines.
 
 Save (⌘S) writes the file to the working copy. Unresolved conflicts are written
 back as jj markers, so partial saves are safe. Exit status is 0 only if every
