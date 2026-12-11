@@ -88,7 +88,7 @@ jobs:
         with:
           owner: felipesere
           application: manydiff
-          formula: ManyDiff
+          formula: Manydiff
           application_token: ${{ secrets.GITHUB_TOKEN }}
           homebrew_tap: felipesere/homebrew-tap
           homebrew_tap_token: ${{ secrets.COMMITTER_TOKEN }}
