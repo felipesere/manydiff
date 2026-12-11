@@ -3,10 +3,11 @@ name: Release
 on:
   push:
     tags:
-      - 'v*'
+      - "v*"
 
 env:
   CARGO_TERM_COLOR: always
+  RUST_FONTCONFIG_DLOPEN: on
 
 jobs:
   build:
@@ -51,6 +52,7 @@ jobs:
         run: cargo build --release --target ${{ matrix.target }}
         env:
           TAG: ${{ github.ref_name}}
+          # Cargo ignores this unless its actually building for this triplet
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
 
       - name: Strip binary (Linux)
@@ -98,7 +100,7 @@ jobs:
         with:
           owner: felipesere
           application: manydiff
-          formula: Nutag
+          formula: ManyDiff
           application_token: ${{ secrets.GITHUB_TOKEN }}
           homebrew_tap: felipesere/homebrew-tap
           homebrew_tap_token: ${{ secrets.COMMITTER_TOKEN }}
